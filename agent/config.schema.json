@@ -1,0 +1,102 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AI Review Config",
+  "type": "object",
+  "required": ["thresholds", "llm", "notifications"],
+  "properties": {
+    "branches": {
+      "type": "object",
+      "properties": {
+        "main_branches": { "type": "array", "items": { "type": "string" } },
+        "feature_prefix": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "ignore_paths": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "tools_enabled": {
+      "type": "object",
+      "additionalProperties": { "type": "boolean" }
+    },
+    "strict_mode": { "type": "boolean" },
+    "llm": {
+      "type": "object",
+      "required": ["provider", "model"],
+      "properties": {
+        "provider": { "type": "string", "enum": ["openai", "anthropic", "none"] },
+        "model": { "type": "string" },
+        "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+        "max_tokens": { "type": "integer", "minimum": 256 },
+        "max_files_to_analyze": { "type": "integer", "minimum": 1 },
+        "max_diff_chars_per_file": { "type": "integer", "minimum": 100 },
+        "max_total_diff_chars": { "type": "integer", "minimum": 1000 },
+        "content_safety": { "type": "boolean" }
+      }
+    },
+    "thresholds": {
+      "type": "object",
+      "properties": {
+        "fail_on_secrets": { "type": "boolean" },
+        "fail_on_critical_vulns": { "type": "boolean" },
+        "fail_on_high_vulns": { "type": "boolean" },
+        "fail_on_test_failure": { "type": "boolean" },
+        "min_quality_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "min_security_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "min_test_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "min_overall_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "fail_on_semgrep_error": { "type": "boolean" },
+        "fail_on_semgrep_warning": { "type": "boolean" },
+        "warn_on_missing_tests": { "type": "boolean" }
+      }
+    },
+    "notifications": {
+      "type": "object",
+      "properties": {
+        "slack": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "notify_on": { "type": "array", "items": { "type": "string" } },
+            "mention_on_fail": { "type": "string" }
+          }
+        },
+        "email": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "subject_prefix": { "type": "string" },
+            "notify_on": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "report": {
+      "type": "object",
+      "properties": {
+        "include_mermaid": { "type": "boolean" },
+        "publish_to_pages": { "type": "boolean" },
+        "max_pr_recommendations": { "type": "integer" },
+        "max_pr_risks": { "type": "integer" }
+      }
+    },
+    "monorepo": {
+      "type": "object",
+      "properties": {
+        "scan_depth": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "modules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "path", "type"],
+            "properties": {
+              "name": { "type": "string" },
+              "path": { "type": "string" },
+              "type": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

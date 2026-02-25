@@ -1,0 +1,344 @@
+##############################################################################
+# AI Code Review Agent - Enterprise Grade
+# Triggered on every PR and push to configured branches
+# Supports: Java / JavaScript / TypeScript / Angular / React / Node / Express
+##############################################################################
+name: AI Code Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches:
+      - main
+      - master
+      - "feature/**"
+      - "feat/**"
+      - "hotfix/**"
+      - "release/**"
+  push:
+    branches:
+      - main
+      - master
+      - "feature/**"
+      - "feat/**"
+      - "hotfix/**"
+      - "release/**"
+
+# Cancel in-progress runs for the same PR / branch to avoid duplicates
+concurrency:
+  group: ai-review-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read          # read code
+  pull-requests: write    # post / update PR comment
+  issues: write           # fallback comment
+  checks: write           # update check status
+  statuses: write         # commit status
+
+env:
+  PYTHON_VERSION: "3.11"
+  # Redact common secret patterns from logs
+  ACTIONS_STEP_DEBUG: false
+
+jobs:
+  # ──────────────────────────────────────────────────────────────
+  # JOB 1: Detect stacks and build analysis matrix
+  # ──────────────────────────────────────────────────────────────
+  detect-stacks:
+    name: Detect Project Stacks
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.detect.outputs.matrix }}
+      base_sha: ${{ steps.shas.outputs.base_sha }}
+      head_sha: ${{ steps.shas.outputs.head_sha }}
+      has_java: ${{ steps.detect.outputs.has_java }}
+      has_node: ${{ steps.detect.outputs.has_node }}
+      has_angular: ${{ steps.detect.outputs.has_angular }}
+      run_label: ${{ steps.label.outputs.run_label }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history needed for diffs
+
+      - name: Compute SHAs
+        id: shas
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "base_sha=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+            echo "head_sha=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+          else
+            # push: compare with previous commit or initial
+            PREV=$(git rev-parse HEAD~1 2>/dev/null || git rev-parse --verify HEAD)
+            echo "base_sha=$PREV" >> "$GITHUB_OUTPUT"
+            echo "head_sha=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build run label
+        id: label
+        run: |
+          BRANCH="${{ github.head_ref || github.ref_name }}"
+          SAFE_BRANCH=$(echo "$BRANCH" | tr '/' '-' | tr ':' '-' | cut -c1-40)
+          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-8)
+          DATE=$(date -u +%Y%m%d)
+          echo "run_label=ai-review-${SAFE_BRANCH}-${SHORT_SHA}-${DATE}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install agent dependencies
+        run: pip install -q pyyaml jsonschema
+
+      - name: Detect stacks
+        id: detect
+        run: |
+          python agent/detectors/stack_detector.py \
+            --base "${{ steps.shas.outputs.base_sha }}" \
+            --head "${{ steps.shas.outputs.head_sha }}" \
+            --output-github-matrix \
+            --config ai-review.config.yml
+
+  # ──────────────────────────────────────────────────────────────
+  # JOB 2: Install tooling (cached per stack combo)
+  # ──────────────────────────────────────────────────────────────
+  install-tools:
+    name: Install Security & Quality Tools
+    runs-on: ubuntu-latest
+    needs: detect-stacks
+    steps:
+      - name: Install Semgrep
+        run: pip install semgrep --quiet
+
+      - name: Install Gitleaks
+        run: |
+          VERSION="8.18.2"
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz" \
+            -o gitleaks.tar.gz
+          tar xzf gitleaks.tar.gz gitleaks
+          sudo mv gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Install OSV Scanner
+        run: |
+          VERSION="1.7.0"
+          curl -sSfL "https://github.com/google/osv-scanner/releases/download/v${VERSION}/osv-scanner_linux_amd64" \
+            -o osv-scanner
+          chmod +x osv-scanner
+          sudo mv osv-scanner /usr/local/bin/osv-scanner
+          osv-scanner --version
+
+      - name: Cache tools marker
+        run: echo "tools-installed=true" > /tmp/tools-ready.txt
+
+  # ──────────────────────────────────────────────────────────────
+  # JOB 3: Main analysis (runs after stack detection)
+  # ──────────────────────────────────────────────────────────────
+  analyze:
+    name: "Analyze [${{ matrix.module_name }}] (${{ matrix.stack_type }})"
+    runs-on: ubuntu-latest
+    needs: [detect-stacks, install-tools]
+    if: needs.detect-stacks.outputs.matrix != '{"include":[]}'
+
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.detect-stacks.outputs.matrix) }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # ── Java tooling ──────────────────────────────────────────
+      - name: Set up Java (if needed)
+        if: matrix.stack_type == 'java'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Cache Gradle
+        if: matrix.stack_type == 'java' && matrix.build_tool == 'gradle'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+
+      # ── Node tooling ──────────────────────────────────────────
+      - name: Set up Node.js (if needed)
+        if: |
+          matrix.stack_type == 'node' || matrix.stack_type == 'typescript' ||
+          matrix.stack_type == 'react' || matrix.stack_type == 'angular'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: ${{ matrix.package_manager || 'npm' }}
+          cache-dependency-path: ${{ matrix.module_path }}/package-lock.json
+
+      - name: Install Node dependencies
+        if: |
+          matrix.stack_type == 'node' || matrix.stack_type == 'typescript' ||
+          matrix.stack_type == 'react' || matrix.stack_type == 'angular'
+        working-directory: ${{ matrix.module_path || '.' }}
+        run: |
+          if [ "${{ matrix.package_manager }}" = "pnpm" ]; then
+            npm install -g pnpm@latest --quiet
+            pnpm install --frozen-lockfile --prefer-offline
+          elif [ "${{ matrix.package_manager }}" = "yarn" ]; then
+            yarn install --frozen-lockfile --prefer-offline
+          else
+            npm ci --prefer-offline
+          fi
+
+      # ── Python agent setup ────────────────────────────────────
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install agent + tools
+        run: |
+          pip install -q \
+            anthropic openai \
+            pyyaml jsonschema \
+            semgrep \
+            requests
+
+      - name: Install Gitleaks
+        run: |
+          VERSION="8.18.2"
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz" \
+            -o gitleaks.tar.gz
+          tar xzf gitleaks.tar.gz gitleaks
+          sudo mv gitleaks /usr/local/bin/gitleaks
+
+      - name: Install OSV Scanner
+        run: |
+          VERSION="1.7.0"
+          curl -sSfL "https://github.com/google/osv-scanner/releases/download/v${VERSION}/osv-scanner_linux_amd64" \
+            -o osv-scanner
+          chmod +x osv-scanner
+          sudo mv osv-scanner /usr/local/bin/osv-scanner
+
+      # ── Run AI Review Agent ───────────────────────────────────
+      - name: Run AI Code Review
+        id: review
+        env:
+          # LLM provider key (redacted from logs by Actions)
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # GitHub token for PR comment
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Slack webhook URL
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          # Optional email settings
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          NOTIFY_EMAIL: ${{ vars.NOTIFY_EMAIL }}
+          # Runtime context
+          GH_REPO: ${{ github.repository }}
+          GH_PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          GH_RUN_ID: ${{ github.run_id }}
+          GH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MODULE_NAME: ${{ matrix.module_name }}
+          MODULE_PATH: ${{ matrix.module_path || '.' }}
+          STACK_TYPE: ${{ matrix.stack_type }}
+          BASE_SHA: ${{ needs.detect-stacks.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.detect-stacks.outputs.head_sha }}
+          ARTIFACT_NAME: ${{ needs.detect-stacks.outputs.run_label }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python agent/main.py \
+            --config ai-review.config.yml \
+            --module "${{ matrix.module_name }}" \
+            --module-path "${{ matrix.module_path || '.' }}" \
+            --stack "${{ matrix.stack_type }}" \
+            --base "${{ needs.detect-stacks.outputs.base_sha }}" \
+            --head "${{ needs.detect-stacks.outputs.head_sha }}" \
+            --output-dir /tmp/ai-review-output \
+            --run-label "${{ needs.detect-stacks.outputs.run_label }}"
+
+      # ── Upload artifacts ──────────────────────────────────────
+      - name: Upload review artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.detect-stacks.outputs.run_label }}-${{ matrix.module_name }}
+          path: /tmp/ai-review-output/
+          retention-days: 30
+          if-no-files-found: warn
+
+  # ──────────────────────────────────────────────────────────────
+  # JOB 4: Aggregate results and apply Quality Gate
+  # ──────────────────────────────────────────────────────────────
+  quality-gate:
+    name: Quality Gate & Final Report
+    runs-on: ubuntu-latest
+    needs: [detect-stacks, analyze]
+    if: always()
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download all review artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ needs.detect-stacks.outputs.run_label }}-*
+          path: /tmp/all-reviews/
+          merge-multiple: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install agent dependencies
+        run: pip install -q anthropic openai pyyaml jsonschema requests
+
+      - name: Run Quality Gate
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GH_REPO: ${{ github.repository }}
+          GH_PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          GH_RUN_ID: ${{ github.run_id }}
+          GH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ARTIFACT_NAME: ${{ needs.detect-stacks.outputs.run_label }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python agent/quality_gate.py \
+            --config ai-review.config.yml \
+            --reviews-dir /tmp/all-reviews/ \
+            --output-dir /tmp/final-report/ \
+            --run-label "${{ needs.detect-stacks.outputs.run_label }}"
+
+      - name: Upload final aggregated report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ needs.detect-stacks.outputs.run_label }}-FINAL
+          path: /tmp/final-report/
+          retention-days: 30
+
+      - name: Fail on Quality Gate violation
+        if: steps.gate.outputs.gate_status == 'FAIL'
+        run: |
+          echo "::error::Quality Gate FAILED - see PR comment and artifact for details"
+          exit 1
