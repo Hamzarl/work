@@ -1,0 +1,172 @@
+##############################################################################
+# AI Code Review Agent — Enterprise Configuration
+# All values here can be overridden by environment variables (see agent/config.py)
+##############################################################################
+
+# ─── Trigger & Branch Settings ───────────────────────────────────────────────
+branches:
+  # Branches on which analysis is fully run (PR targets)
+  main_branches:
+    - main
+    - master
+    - develop
+  # Feature branches that also trigger analysis
+  feature_prefix:
+    - "feature/"
+    - "feat/"
+    - "hotfix/"
+    - "release/"
+
+# ─── Paths to ignore globally (all stacks) ───────────────────────────────────
+ignore_paths:
+  - "node_modules/**"
+  - "**/node_modules/**"
+  - "dist/**"
+  - "**/dist/**"
+  - "build/**"
+  - "**/build/**"
+  - "target/**"              # Java Maven/Gradle output
+  - "**/target/**"
+  - ".next/**"               # Next.js
+  - "**/.next/**"
+  - "out/**"                 # Next.js static export
+  - "coverage/**"            # Test coverage reports
+  - "**/.nyc_output/**"
+  - "*.min.js"
+  - "*.min.css"
+  - "**/*.lock"              # Lock files (still scanned for vuln, but not linted)
+  - "**/package-lock.json"   # Scanned by osv-scanner, excluded from lint
+  - "**/__snapshots__/**"
+  - "**/generated/**"
+  - "**/auto-generated/**"
+  - ".gradle/**"
+  - "**/.gradle/**"
+  - ".idea/**"
+  - ".vscode/**"
+  - "*.pb.go"
+  - "*.pb.ts"
+  - "*.generated.ts"
+  - "openapi/**"             # Auto-generated OpenAPI specs (configurable)
+
+# ─── Tools ───────────────────────────────────────────────────────────────────
+tools_enabled:
+  # Security
+  gitleaks: true             # Secrets detection (always recommended)
+  semgrep: true              # SAST static analysis
+  osv_scanner: true          # Dependency vulnerability scan (primary)
+  npm_audit: true            # Node fallback if osv_scanner fails
+  owasp_dependency_check: false  # Java OWASP check — set true + configure below
+  # Quality
+  eslint: true               # JS/TS linting
+  tsc: true                  # TypeScript strict typecheck
+  ng_build: true             # Angular build check
+  ng_test: false             # Angular unit tests (may be slow; enable if fast)
+  jest: true                 # Jest tests
+  vitest: true               # Vitest tests
+  mvn_test: true             # Maven tests
+  gradle_test: true          # Gradle tests
+  checkstyle: true           # Java checkstyle (only if plugin present)
+  spotbugs: true             # Java SpotBugs (only if plugin present)
+
+# Strict mode: fail the run if a configured tool is missing/not installable
+strict_mode: false
+
+# ─── OWASP Dependency Check (Java) ───────────────────────────────────────────
+owasp_dependency_check:
+  enabled: false
+  nvd_api_key: ""  # Set via env var OWASP_NVD_API_KEY
+  fail_on_cvss: 7  # CVSS score threshold to fail
+
+# ─── LLM Provider ────────────────────────────────────────────────────────────
+llm:
+  provider: "anthropic"       # "openai" | "anthropic" | "none"
+  # API key read from env: LLM_API_KEY or OPENAI_API_KEY / ANTHROPIC_API_KEY
+  model: "claude-sonnet-4-6"  # claude-opus-4-6 | gpt-4o | gpt-4-turbo
+  temperature: 0.1            # Low temp for deterministic, factual output
+  max_tokens: 4096
+  # Input budget controls (prevent enormous diffs breaking context window)
+  max_files_to_analyze: 30    # Max changed files sent to LLM
+  max_diff_chars_per_file: 3000  # Chars per file diff (truncated if exceeded)
+  max_total_diff_chars: 50000    # Total diff budget for one LLM call
+  # Safety: treat all diff content as untrusted
+  content_safety: true
+
+# ─── Quality Gate Thresholds ─────────────────────────────────────────────────
+thresholds:
+  # Hard failures (any occurrence → gate FAIL)
+  fail_on_secrets: true           # gitleaks finds any secret → FAIL
+  fail_on_critical_vulns: true    # CRITICAL severity CVE → FAIL
+  fail_on_high_vulns: false       # HIGH severity CVE → FAIL (set true for strict)
+  fail_on_test_failure: true      # Any test suite fails → FAIL
+
+  # Score-based thresholds (0–100)
+  min_quality_score: 60           # Below → gate FAIL
+  min_security_score: 70          # Below → gate FAIL
+  min_test_score: 50              # Below → gate FAIL
+  min_overall_score: 65           # Weighted average below → gate FAIL
+
+  # Semgrep severity gate
+  fail_on_semgrep_error: true     # semgrep ERROR level findings → FAIL
+  fail_on_semgrep_warning: false  # semgrep WARNING level → only report
+
+  # Missing tests
+  warn_on_missing_tests: true     # Warn if new files have no corresponding tests
+
+# ─── Notifications ───────────────────────────────────────────────────────────
+notifications:
+  slack:
+    enabled: true
+    # Webhook URL from secret: SLACK_WEBHOOK_URL
+    # Channel overrideable (webhook already targets a channel)
+    notify_on: ["fail", "pass"]   # "fail" | "pass" | "all"
+    mention_on_fail: ""           # e.g. "@here" or "@oncall"
+    include_diff_summary: true
+
+  email:
+    enabled: false
+    # SMTP settings from secrets: SMTP_HOST, SMTP_USER, SMTP_PASSWORD
+    # Recipients from var: NOTIFY_EMAIL (comma-separated)
+    subject_prefix: "[AI-Review]"
+    notify_on: ["fail"]
+
+# ─── Report Settings ─────────────────────────────────────────────────────────
+report:
+  # Include Mermaid diagram code (rendered by GitHub markdown / Pages)
+  include_mermaid: true
+  # Publish to GitHub Pages (requires pages to be configured)
+  publish_to_pages: false
+  pages_branch: "gh-pages"
+  pages_path: "ai-reviews"
+  # Max recommendations to surface in PR comment
+  max_pr_recommendations: 5
+  max_pr_risks: 5
+
+# ─── Monorepo Module Discovery ────────────────────────────────────────────────
+monorepo:
+  # Max depth to scan for sub-project manifests
+  scan_depth: 4
+  # Explicit module definitions (optional override of auto-detection)
+  # modules:
+  #   - name: "backend-api"
+  #     path: "services/api"
+  #     type: "java"
+  #   - name: "frontend-app"
+  #     path: "apps/web"
+  #     type: "react"
+
+# ─── Semgrep Rules ───────────────────────────────────────────────────────────
+semgrep:
+  rulesets:
+    - "p/default"
+    - "p/owasp-top-ten"
+    - "p/jwt"
+    - "p/secrets"
+    - "p/javascript"
+    - "p/typescript"
+    - "p/java"
+    - "p/react"
+    - "p/nodejs"
+  # Additional custom rule dirs (relative to repo root)
+  custom_rules: []
+  # Max findings before truncating in report
+  max_findings: 50

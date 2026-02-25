@@ -1,0 +1,15 @@
+# AI Code Review Agent — Python Dependencies
+# Install: pip install -r requirements.txt
+
+# LLM Providers
+anthropic>=0.34.0
+openai>=1.40.0
+
+# Configuration & Validation
+pyyaml>=6.0
+jsonschema>=4.23.0
+
+# HTTP (GitHub API, Slack webhook)
+requests>=2.32.0
+
+# Standard library only for everything else (subprocess, json, pathlib, etc.)

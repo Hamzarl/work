@@ -1,0 +1,95 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "LLM Code Review Output",
+  "type": "object",
+  "required": [
+    "executive_summary",
+    "risk_level",
+    "breaking_changes",
+    "risks",
+    "recommendations",
+    "missing_tests",
+    "score_adjustments",
+    "pr_checklist",
+    "slack_summary"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "executive_summary": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 500
+    },
+    "risk_level": {
+      "type": "string",
+      "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"]
+    },
+    "breaking_changes": {
+      "type": "array",
+      "items": { "type": "string" },
+      "maxItems": 20
+    },
+    "risks": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "required": ["priority", "message"],
+        "additionalProperties": false,
+        "properties": {
+          "priority": { "type": "string", "enum": ["P0", "P1", "P2"] },
+          "message": { "type": "string", "minLength": 10, "maxLength": 300 },
+          "file": { "type": "string" }
+        }
+      }
+    },
+    "recommendations": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "required": ["priority", "message"],
+        "additionalProperties": false,
+        "properties": {
+          "priority": { "type": "string", "enum": ["P0", "P1", "P2"] },
+          "message": { "type": "string", "minLength": 10, "maxLength": 300 },
+          "file": { "type": "string" }
+        }
+      }
+    },
+    "missing_tests": {
+      "type": "array",
+      "items": { "type": "string" },
+      "maxItems": 10
+    },
+    "performance_concerns": {
+      "type": "array",
+      "items": { "type": "string" },
+      "maxItems": 10
+    },
+    "observability_notes": {
+      "type": "array",
+      "items": { "type": "string" },
+      "maxItems": 5
+    },
+    "score_adjustments": {
+      "type": "object",
+      "required": ["quality", "security", "tests"],
+      "additionalProperties": false,
+      "properties": {
+        "quality": { "type": "integer", "minimum": -10, "maximum": 10 },
+        "security": { "type": "integer", "minimum": -10, "maximum": 10 },
+        "tests": { "type": "integer", "minimum": -10, "maximum": 10 }
+      }
+    },
+    "pr_checklist": {
+      "type": "array",
+      "items": { "type": "string" },
+      "maxItems": 10
+    },
+    "slack_summary": {
+      "type": "string",
+      "maxLength": 200
+    }
+  }
+}
